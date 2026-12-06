@@ -1,0 +1,260 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Create the app project files
+        run: |
+          mkdir -p /tmp/RewardsApp && cd /tmp/RewardsApp
+          cat > settings.gradle.kts << 'EOF_0'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "RewardsApp"
+          include(":app")
+          EOF_0
+          cat > build.gradle.kts << 'EOF_1'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_1
+          cat > gradle.properties << 'EOF_2'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_2
+          mkdir -p app
+          cat > app/build.gradle.kts << 'EOF_3'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.rewardsapp"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.rewardsapp"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.gms:play-services-ads:23.6.0")
+          }
+          EOF_3
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'EOF_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="RewardsApp"
+                  android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
+
+                  <!-- Google's TEST AdMob app ID. Replace with yours when you publish. -->
+                  <meta-data
+                      android:name="com.google.android.gms.ads.APPLICATION_ID"
+                      android:value="ca-app-pub-3940256099942544~3347511713" />
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_4
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/activity_main.xml << 'EOF_5'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:gravity="center"
+              android:orientation="vertical"
+              android:padding="24dp">
+
+              <TextView
+                  android:id="@+id/pointsText"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="Points: 0"
+                  android:textSize="32sp" />
+
+              <Button
+                  android:id="@+id/watchButton"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="32dp"
+                  android:text="Watch ad to earn points" />
+
+              <Button
+                  android:id="@+id/cashoutButton"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:text="Cash out" />
+          </LinearLayout>
+          EOF_5
+          mkdir -p app/src/main/java/com/example/rewardsapp
+          cat > app/src/main/java/com/example/rewardsapp/MainActivity.kt << 'EOF_6'
+          package com.example.rewardsapp
+
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import com.google.android.gms.ads.AdError
+          import com.google.android.gms.ads.AdRequest
+          import com.google.android.gms.ads.FullScreenContentCallback
+          import com.google.android.gms.ads.LoadAdError
+          import com.google.android.gms.ads.MobileAds
+          import com.google.android.gms.ads.rewarded.RewardedAd
+          import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+
+          class MainActivity : AppCompatActivity() {
+
+              // Google's official TEST rewarded ad unit. Replace with your own ID only after
+              // your app is ready to publish. Never click your own real ads.
+              private val adUnitId = "ca-app-pub-3940256099942544/5224354917"
+
+              private var rewardedAd: RewardedAd? = null
+              private lateinit var pointsText: TextView
+              private lateinit var watchButton: Button
+              private lateinit var cashoutButton: Button
+
+              private val prefs by lazy { getSharedPreferences("wallet", MODE_PRIVATE) }
+              private var points: Int
+                  get() = prefs.getInt("points", 0)
+                  set(value) = prefs.edit().putInt("points", value).apply()
+
+              private val pointsNeededToCashOut = 100
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  pointsText = findViewById(R.id.pointsText)
+                  watchButton = findViewById(R.id.watchButton)
+                  cashoutButton = findViewById(R.id.cashoutButton)
+
+                  MobileAds.initialize(this) {}
+                  loadAd()
+                  updateUi()
+
+                  watchButton.setOnClickListener { showAd() }
+                  cashoutButton.setOnClickListener {
+                      if (points >= pointsNeededToCashOut) {
+                          // Real payouts need a server and a payment provider (PayPal, gift cards...).
+                          Toast.makeText(this, "Cashout needs a backend. Coming next!", Toast.LENGTH_LONG).show()
+                      } else {
+                          Toast.makeText(this, "You need $pointsNeededToCashOut points", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+              }
+
+              private fun loadAd() {
+                  watchButton.isEnabled = false
+                  RewardedAd.load(this, adUnitId, AdRequest.Builder().build(),
+                      object : RewardedAdLoadCallback() {
+                          override fun onAdLoaded(ad: RewardedAd) {
+                              rewardedAd = ad
+                              watchButton.isEnabled = true
+                          }
+
+                          override fun onAdFailedToLoad(error: LoadAdError) {
+                              rewardedAd = null
+                              Toast.makeText(this@MainActivity, "Ad failed: ${error.message}", Toast.LENGTH_SHORT).show()
+                          }
+                      })
+              }
+
+              private fun showAd() {
+                  val ad = rewardedAd ?: return
+                  ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                      override fun onAdDismissedFullScreenContent() {
+                          rewardedAd = null
+                          loadAd() // prepare the next ad
+                      }
+
+                      override fun onAdFailedToShowFullScreenContent(error: AdError) {
+                          rewardedAd = null
+                          loadAd()
+                      }
+                  }
+                  // The reward is only given if the user watched the ad long enough.
+                  ad.show(this) { rewardItem ->
+                      points += rewardItem.amount.coerceAtLeast(1)
+                      updateUi()
+                  }
+              }
+
+              private fun updateUi() {
+                  pointsText.text = "Points: $points"
+                  cashoutButton.isEnabled = points >= pointsNeededToCashOut
+              }
+          }
+          EOF_6
+
+      - name: Build debug APK
+        working-directory: /tmp/RewardsApp
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RewardsApp-apk
+          path: /tmp/RewardsApp/app/build/outputs/apk/debug/app-debug.apk
